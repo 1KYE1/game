@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Orbit Lab – 2D Gravity Sandbox</title>
+<style>
+:root{--panel:rgba(250,250,252,.93);--fg:#16181d;--mut:#5b6270;--bd:#d0d5de;--acc:#2a6df4;--btn:#eef0f5;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--panel:rgba(18,20,28,.93);--fg:#e8eaf0;--mut:#9aa1b0;--bd:#2c3140;--acc:#6b9bff;--btn:#262b3a;color-scheme:dark}}
+:root[data-theme="dark"]{--panel:rgba(18,20,28,.93);--fg:#e8eaf0;--mut:#9aa1b0;--bd:#2c3140;--acc:#6b9bff;--btn:#262b3a;color-scheme:dark}
+html{height:100%;background:#05060d}
+body{height:100%;margin:0;position:relative;overflow:hidden;background:#05060d;font:13px/1.35 system-ui,-apple-system,Segoe UI,sans-serif;color:var(--fg);user-select:none;-webkit-user-select:none}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block}
+.p{position:absolute;background:var(--panel);border:1px solid var(--bd);border-radius:10px;padding:8px 10px;backdrop-filter:blur(6px)}
+#bar{left:8px;right:8px;bottom:8px;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+#help{left:8px;top:8px;max-width:min(330px,60vw);color:var(--mut);font-size:12px}
+#side{right:8px;top:8px;width:min(240px,46vw)}
+button,select{font:inherit;color:var(--fg);background:var(--btn);border:1px solid var(--bd);border-radius:7px;padding:5px 9px;cursor:pointer}
+button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+label{display:inline-flex;align-items:center;gap:4px;color:var(--mut)}
+input[type=range]{width:90px;accent-color:var(--acc)}
+#side input[type=range]{width:100%}
+.r{display:flex;justify-content:space-between;color:var(--mut);margin-top:6px}.r b{color:var(--fg);font-weight:600}
+.row{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+[hidden]{display:none!important}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="help" class="p"><b style="color:var(--fg)">Orbit Lab</b> — <span id="hm">Add mode: click, or drag to slingshot a new body (the dotted line previews its path).</span> Scroll to zoom, right-drag to pan.</div>
+<div id="side" class="p" hidden>
+ <b id="nm"></b>
+ <div class="r">Mass <b id="mv"></b></div><input type="range" id="sm" min="0" max="100" step=".1">
+ <div class="r">Density <b id="dv"></b></div><input type="range" id="sd" min="0" max="100" step=".1">
+ <div class="r">Radius <b id="rv"></b></div>
+ <div class="r">Speed <b id="vv"></b></div>
+ <div class="row"><button id="circ">Circular orbit</button><button id="stop">Stop</button><button id="del">Delete</button></div>
+ <div class="row"><label><input type="checkbox" id="fol"> Follow</label></div>
+</div>
+<div id="bar" class="p">
+ <button id="pp">Pause</button>
+ <button id="mAdd" class="on">Add</button><button id="mSel">Select</button>
+ <select id="ty"><option value="ast">Asteroid</option><option value="moon">Moon</option><option value="pl" selected>Planet</option><option value="gas">Gas giant</option><option value="star">Star</option><option value="bh">Black hole</option></select>
+ <label>Time <input type="range" id="sp" min="0.1" max="8" step="0.1" value="1"></label>
+ <label>G <input type="range" id="gg" min="0.2" max="4" step="0.1" value="1"></label>
+ <select id="ps"><option value="solar">Solar system</option><option value="bin">Binary star + planet</option><option value="fig8">Figure-8 three-body</option><option value="empty">Empty space</option></select>
+ <button id="ld">Load</button>
+ <label><input type="checkbox" id="oT" checked>Trails</label>
+ <label><input type="checkbox" id="oC" checked>Merge</label>
+ <label><input type="checkbox" id="oV">Vectors</label>
+ <label><input type="checkbox" id="oL" checked>Labels</label>
+ <button id="zo">−</button><button id="zi">+</button><button id="fit">Fit</button>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const cv=$('c'),ctx=cv.getContext('2d'),PI=Math.PI;
+let W=0,H=0,bodies=[],cam={x:0,y:0,z:1},G=1,speed=1,paused=false,mode='add',sel=null,nid=1,drag=null,fr=0,fitR=700,follow=false;
+const o={trails:true,collide:true,vec:false,labels:true};
+const stars=Array.from({length:170},()=>({x:Math.random(),y:Math.random(),p:Math.random()*.06,a:.2+Math.random()*.6,s:Math.random()<.1?2:1}));
+const rad=b=>Math.sqrt(b.m/(PI*b.rho)),isStar=b=>b.kind!=='bh'&&b.m>=2e4;
+function resize(){const d=devicePixelRatio||1;W=cv.clientWidth;H=cv.clientHeight;cv.width=W*d;cv.height=H*d;ctx.setTransform(d,0,0,d,0,0)}
+addEventListener('resize',resize);
+function mk(name,m,R,col,x,y,vx=0,vy=0,kind=''){const b={id:nid++,name,m,rho:m/(PI*R*R),col,x,y,vx,vy,kind,ax:0,ay:0,trail:[],held:false};bodies.push(b);return b}
+/* physics */
+function accel(a){for(const b of a){b.ax=0;b.ay=0}
+ for(let i=0;i<a.length;i++){const p=a[i];for(let j=i+1;j<a.length;j++){const q=a[j];
+  const dx=q.x-p.x,dy=q.y-p.y,d2=dx*dx+dy*dy+4,f=G/(d2*Math.sqrt(d2));
+  p.ax+=dx*f*q.m;p.ay+=dy*f*q.m;q.ax-=dx*f*p.m;q.ay-=dy*f*p.m}}}
+function integ(a,h){for(const b of a)if(!b.held){b.vx+=b.ax*h/2;b.vy+=b.ay*h/2;b.x+=b.vx*h;b.y+=b.vy*h}
+ accel(a);for(const b of a)if(!b.held){b.vx+=b.ax*h/2;b.vy+=b.ay*h/2}}
+function merge(){
+ for(let i=0;i<bodies.length;i++)for(let j=i+1;j<bodies.length;j++){
+  const a=bodies[i],b=bodies[j];if(a.held||b.held)continue;
+  if(Math.hypot(a.x-b.x,a.y-b.y)<(rad(a)+rad(b))*.8){
+   const big=a.m>=b.m?a:b,sm=big===a?b:a,M=a.m+b.m,r2=rad(a)**2+rad(b)**2;
+   big.vx=(a.vx*a.m+b.vx*b.m)/M;big.vy=(a.vy*a.m+b.vy*b.m)/M;
+   big.x=(a.x*a.m+b.x*b.m)/M;big.y=(a.y*a.m+b.y*b.m)/M;
+   if(a.kind==='bh'||b.kind==='bh'){big.kind='bh';big.col='#9a7bff'}
+   big.m=M;big.rho=M/(PI*r2);
+   if(sel===sm){sel=big;sync()}
+   bodies.splice(bodies.indexOf(sm),1);return merge()}}}
+function predict(list,idx,steps=300,h=.05){
+ const s=list.map(b=>({m:b.m,x:b.x,y:b.y,vx:b.vx,vy:b.vy,held:b.held,ax:0,ay:0})),pts=[];accel(s);
+ for(let k=0;k<steps;k++){integ(s,h);pts.push(s[idx].x,s[idx].y)}return pts}
+/* presets */
+function clr(){bodies=[];sel=null;sync();G=1;$('gg').value=1}
+function fit(R){fitR=R;cam={x:0,y:0,z:Math.min(W,H)/(2.2*R)}}
+const P={
+ solar(){clr();const S=mk('Sun',1e5,22,'#ffcf6e',0,0,0,0,'star');
+  [['Mercury',2,3,'#a39b93',60],['Venus',15,5,'#e3b87a',95],['Earth',400,4.5,'#4f8fe8',140],['Mars',40,3.5,'#d4694a',190],['Jupiter',3000,12,'#d9a066',340],['Saturn',1800,10,'#e6d29a',480],['Neptune',500,6,'#4a6fe0',600]].forEach(([n,m,R,c,r])=>{
+   const a=Math.random()*2*PI,v=Math.sqrt(1e5/r),p=mk(n,m,R,c,r*Math.cos(a),r*Math.sin(a),-v*Math.sin(a),v*Math.cos(a));
+   const moon=(nm,mm,MR,mc,d,pm)=>{const b=Math.random()*2*PI,u=Math.sqrt(pm/d);mk(nm,mm,MR,mc,p.x+d*Math.cos(b),p.y+d*Math.sin(b),p.vx-u*Math.sin(b),p.vy+u*Math.cos(b))};
+   if(n==='Earth')moon('Moon',1,1.3,'#cfcfcf',8,400);
+   if(n==='Jupiter')moon('Io',2,1.6,'#e8d27a',30,3000)});
+  for(let i=0;i<90;i++){const r=235+Math.random()*50,a=Math.random()*2*PI,v=Math.sqrt(1e5/r);mk('',.01,.8,'#b9a58c',r*Math.cos(a),r*Math.sin(a),-v*Math.sin(a),v*Math.cos(a))}
+  let px=0,py=0;for(const b of bodies)if(b!==S){px+=b.m*b.vx;py+=b.m*b.vy}S.vx=-px/S.m;S.vy=-py/S.m;fit(680)},
+ bin(){clr();const v=Math.sqrt(5e4/400);mk('Star A',5e4,16,'#ffb86b',-100,0,0,-v,'star');mk('Star B',5e4,16,'#8ab4ff',100,0,0,v,'star');
+  const u=Math.sqrt(1e5/420);mk('Planet',100,4,'#7fd18a',420,0,0,u);fit(450)},
+ fig8(){clr();const m=3e4,L=150,vs=Math.sqrt(m/L),a=.466203685*vs,b=.43236573*vs;
+  mk('A',m,10,'#ff7a7a',-.97000436*L,.24308753*L,a,b,'');mk('B',m,10,'#7aa7ff',.97000436*L,-.24308753*L,a,b);mk('C',m,10,'#7aff9a',0,0,-2*a,-2*b);fit(260)},
+ empty(){clr();fit(500)}};
+/* view helpers */
+const sx=x=>(x-cam.x)*cam.z+W/2,sy=y=>(y-cam.y)*cam.z+H/2;
+const wp=(x,y)=>({x:(x-W/2)/cam.z+cam.x,y:(y-H/2)/cam.z+cam.y});
+function zoomAt(f,x,y){const w=wp(x,y);cam.z=Math.min(20,Math.max(.03,cam.z*f));cam.x=w.x-(x-W/2)/cam.z;cam.y=w.y-(y-H/2)/cam.z}
+const tip=b=>({x:sx(b.x+b.vx*3),y:sy(b.y+b.vy*3)});
+function pick(x,y){let best=null,bd=1e9;for(const b of bodies){const d=Math.hypot(sx(b.x)-x,sy(b.y)-y);if(d<=Math.max(rad(b)*cam.z,10)&&d<bd){bd=d;best=b}}return best}
+const TYPES={ast:['Asteroid',.02,.9,'#b9a58c'],moon:['Moon',2,2,'#c8c8c8'],pl:['Planet',300,5,null],gas:['Gas giant',3000,12,'#d9a066'],star:['Star',1e5,22,'#ffd27a'],bh:['Black hole',2e5,3,'#9a7bff']};
+/* input */
+cv.addEventListener('contextmenu',e=>e.preventDefault());
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);const x=e.offsetX,y=e.offsetY,p=wp(x,y);
+ if(e.button===1||e.button===2){drag={t:'pan',x,y,cx:cam.x,cy:cam.y};return}
+ if(mode==='add'){drag={t:'add',p,q:p,sx:x,sy:y};return}
+ if(sel){const t=tip(sel);if(Math.hypot(t.x-x,t.y-y)<12&&Math.hypot(t.x-sx(sel.x),t.y-sy(sel.y))>rad(sel)*cam.z+8){drag={t:'vel'};return}}
+ const h=pick(x,y);
+ if(h){sel=h;sync();if(e.shiftKey){drag={t:'vel'}}else{drag={t:'move',b:h};h.held=true}}
+ else{sel=null;sync();drag={t:'pan',x,y,cx:cam.x,cy:cam.y}}});
+cv.addEventListener('pointermove',e=>{if(!drag)return;const x=e.offsetX,y=e.offsetY,p=wp(x,y);
+ if(drag.t==='pan'){cam.x=drag.cx-(x-drag.x)/cam.z;cam.y=drag.cy-(y-drag.y)/cam.z}
+ else if(drag.t==='add')drag.q=p;
+ else if(drag.t==='move'){drag.b.x=p.x;drag.b.y=p.y;drag.b.trail=[]}
+ else if(drag.t==='vel'&&sel){sel.vx=(p.x-sel.x)/3;sel.vy=(p.y-sel.y)/3}});
+function up(e){if(!drag)return;
+ if(drag.t==='move'){drag.b.held=false}
+ if(drag.t==='add'){const T=TYPES[$('ty').value],big=Math.hypot(e.offsetX-drag.sx,e.offsetY-drag.sy)>4;
+  const col=T[3]||`hsl(${Math.floor(Math.random()*360)},60%,62%)`;
+  const b=mk(T[0]+' '+nid,T[1],T[2],col,drag.p.x,drag.p.y,big?(drag.q.x-drag.p.x)*.5:0,big?(drag.q.y-drag.p.y)*.5:0,$('ty').value==='bh'?'bh':$('ty').value==='star'?'star':'');
+  sel=b;sync()}
+ drag=null}
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+cv.addEventListener('wheel',e=>{e.preventDefault();zoomAt(Math.exp(-e.deltaY*.0015),e.offsetX,e.offsetY)},{passive:false});
+addEventListener('keydown',e=>{if(/INPUT|SELECT/.test(e.target.tagName)&&e.key===' ')return;
+ if(e.key===' '){e.preventDefault();setPause(!paused)}
+ if((e.key==='Delete'||e.key==='Backspace')&&sel){delSel()}});
+/* UI */
+const lg=(t,lo,hi)=>Math.pow(10,lo+t/100*(hi-lo)),ilg=(v,lo,hi)=>(Math.log10(v)-lo)/(hi-lo)*100,f3=v=>(+v).toPrecision(3);
+function fmt(){if(!sel)return;$('mv').textContent=f3(sel.m);$('dv').textContent=f3(sel.rho);$('rv').textContent=f3(rad(sel))}
+function sync(){$('side').hidden=!sel;if(!sel)return;$('nm').textContent=sel.name||'Body';
+ $('sm').value=ilg(sel.m,-2,6);$('sd').value=ilg(sel.rho,-2,3);fmt()}
+$('sm').oninput=e=>{if(sel){sel.m=lg(+e.target.value,-2,6);fmt()}};
+$('sd').oninput=e=>{if(sel){sel.rho=lg(+e.target.value,-2,3);fmt()}};
+function delSel(){bodies=bodies.filter(b=>b!==sel);sel=null;sync()}
+$('del').onclick=()=>sel&&delSel();
+$('stop').onclick=()=>{if(sel){sel.vx=0;sel.vy=0}};
+$('fol').onchange=e=>follow=e.target.checked;
+$('circ').onclick=()=>{if(!sel)return;let k=null,bf=0;
+ for(const b of bodies){if(b===sel)continue;const d2=(b.x-sel.x)**2+(b.y-sel.y)**2,f=b.m/d2;if(f>bf){bf=f;k=b}}
+ if(!k)return;const dx=sel.x-k.x,dy=sel.y-k.y,d=Math.hypot(dx,dy)||1,v=Math.sqrt(G*k.m/d);
+ const cr=dx*(sel.vy-k.vy)-dy*(sel.vx-k.vx),s=cr>=0?1:-1;
+ sel.vx=k.vx-s*v*dy/d;sel.vy=k.vy+s*v*dx/d};
+function setPause(p){paused=p;$('pp').textContent=p?'Play':'Pause';$('pp').classList.toggle('on',p)}
+$('pp').onclick=()=>setPause(!paused);
+function setMode(m){mode=m;$('mAdd').classList.toggle('on',m==='add');$('mSel').classList.toggle('on',m==='select');
+ $('hm').textContent=m==='add'?'Add mode: click, or drag to slingshot a new body (the dotted line previews its path).':'Select mode: drag a body to move it, drag empty space to pan, Shift-drag a body (or drag the arrow tip) to set its velocity.'}
+$('mAdd').onclick=()=>setMode('add');$('mSel').onclick=()=>setMode('select');
+$('sp').oninput=e=>speed=+e.target.value;$('gg').oninput=e=>G=+e.target.value;
+$('ld').onclick=()=>{P[$('ps').value]()};
+$('oT').onchange=e=>{o.trails=e.target.checked;if(!o.trails)bodies.forEach(b=>b.trail=[])};
+$('oC').onchange=e=>o.collide=e.target.checked;$('oV').onchange=e=>o.vec=e.target.checked;$('oL').onchange=e=>o.labels=e.target.checked;
+$('zi').onclick=()=>zoomAt(1.3,W/2,H/2);$('zo').onclick=()=>zoomAt(1/1.3,W/2,H/2);$('fit').onclick=()=>fit(fitR);
+/* render */
+function arrow(x1,y1,x2,y2,col){ctx.strokeStyle=col;ctx.fillStyle=col;ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+ const a=Math.atan2(y2-y1,x2-x1);ctx.beginPath();ctx.moveTo(x2,y2);ctx.lineTo(x2-8*Math.cos(a-.4),y2-8*Math.sin(a-.4));ctx.lineTo(x2-8*Math.cos(a+.4),y2-8*Math.sin(a+.4));ctx.fill()}
+function path(pts,col){if(pts.length<4)return;ctx.strokeStyle=col;ctx.lineWidth=1.5;ctx.setLineDash([2,5]);ctx.beginPath();ctx.moveTo(sx(pts[0]),sy(pts[1]));for(let i=2;i<pts.length;i+=2)ctx.lineTo(sx(pts[i]),sy(pts[i+1]));ctx.stroke();ctx.setLineDash([])}
+function draw(){
+ ctx.fillStyle='#05060d';ctx.fillRect(0,0,W,H);
+ for(const s of stars){const x=((s.x*W-cam.x*cam.z*s.p)%W+W)%W,y=((s.y*H-cam.y*cam.z*s.p)%H+H)%H;ctx.fillStyle=`rgba(255,255,255,${s.a})`;ctx.fillRect(x,y,s.s,s.s)}
+ if(o.trails){ctx.lineWidth=1.2;ctx.globalAlpha=.45;for(const b of bodies){const t=b.trail;if(t.length<2)continue;ctx.strokeStyle=b.col;ctx.beginPath();ctx.moveTo(sx(t[0][0]),sy(t[0][1]));for(let i=1;i<t.length;i++)ctx.lineTo(sx(t[i][0]),sy(t[i][1]));ctx.lineTo(sx(b.x),sy(b.y));ctx.stroke()}ctx.globalAlpha=1}
+ for(const b of bodies){const x=sx(b.x),y=sy(b.y),R=rad(b),r=Math.max(R*cam.z,1.6);
+  if(x<-60||y<-60||x>W+60||y>H+60)continue;
+  if(b.kind==='bh'){ctx.fillStyle='#000';ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();ctx.strokeStyle='#ffb347';ctx.lineWidth=Math.max(1.5,r*.22);ctx.beginPath();ctx.arc(x,y,r*1.5,0,7);ctx.stroke()}
+  else{if(isStar(b)){ctx.shadowColor=b.col;ctx.shadowBlur=r*2.2}
+   ctx.fillStyle=b.col;ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();ctx.shadowBlur=0;
+   if(r>3&&!isStar(b)){const g=ctx.createRadialGradient(x-r*.35,y-r*.35,r*.1,x,y,r);g.addColorStop(0,'rgba(255,255,255,.35)');g.addColorStop(1,'rgba(0,0,0,.5)');ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill()}}
+  if(o.vec&&(b.vx||b.vy))arrow(x,y,sx(b.x+b.vx*3),sy(b.y+b.vy*3),'rgba(120,255,160,.7)');
+  if(o.labels&&b.name&&r>1.5){ctx.fillStyle='rgba(255,255,255,.7)';ctx.font='11px system-ui,sans-serif';ctx.fillText(b.name,x+r+4,y-r-2)}}
+ if(sel){const x=sx(sel.x),y=sy(sel.y),r=Math.max(rad(sel)*cam.z,3)+5;
+  ctx.strokeStyle='#6b9bff';ctx.lineWidth=1.5;ctx.setLineDash([4,3]);ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.stroke();ctx.setLineDash([]);
+  const t=tip(sel);if(Math.hypot(t.x-x,t.y-y)>r+3){arrow(x,y,t.x,t.y,'#6b9bff');ctx.beginPath();ctx.arc(t.x,t.y,5,0,7);ctx.stroke()}
+  if(paused||(drag&&drag.t==='vel'))path(predict(bodies,bodies.indexOf(sel)),'rgba(107,155,255,.8)')}
+ if(drag&&drag.t==='add'){const T=TYPES[$('ty').value],g={m:T[1],x:drag.p.x,y:drag.p.y,vx:(drag.q.x-drag.p.x)*.5,vy:(drag.q.y-drag.p.y)*.5,held:false};
+  ctx.fillStyle=T[3]||'#aab';ctx.globalAlpha=.8;ctx.beginPath();ctx.arc(sx(g.x),sy(g.y),Math.max(T[2]*cam.z,2),0,7);ctx.fill();ctx.globalAlpha=1;
+  arrow(sx(g.x),sy(g.y),sx(drag.q.x),sy(drag.q.y),'rgba(255,255,255,.8)');
+  path(predict(bodies.concat([g]),bodies.length),'rgba(255,255,255,.85)')}
+ if(sel)$('vv').textContent=f3(Math.hypot(sel.vx,sel.vy))}
+let last=performance.now();
+function loop(t){const dt=Math.min(.05,(t-last)/1000);last=t;
+ if(!paused&&bodies.length){const n=Math.max(1,Math.ceil(speed*3)),h=speed*dt/n;accel(bodies);for(let i=0;i<n;i++)integ(bodies,h);if(o.collide)merge()}
+ if(!paused&&o.trails&&++fr%2===0)for(const b of bodies){b.trail.push([b.x,b.y]);if(b.trail.length>260)b.trail.shift()}
+ if(follow&&sel){cam.x+=(sel.x-cam.x)*.15;cam.y+=(sel.y-cam.y)*.15}
+ draw();requestAnimationFrame(loop)}
+resize();P.solar();requestAnimationFrame(loop);
+</script></body></html>

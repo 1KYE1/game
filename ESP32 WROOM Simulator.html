@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ESP32 Simulator</title>
+<style>
+:root{--bg:#f3f5f8;--panel:#fff;--ink:#1c2430;--line:#d5dbe4;--acc:#0a7cff;--grid:#e4e9f0;--ws:#fafbfd;--chip:#e9eef5;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10151c;--panel:#1a222d;--ink:#e6ebf2;--line:#2c3746;--grid:#202a37;--ws:#141b24;--chip:#243040;color-scheme:dark}}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:13px system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column}
+header{display:flex;gap:8px;align-items:center;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap}
+h1{font-size:15px;margin:0 8px 0 0}
+button{font:inherit;color:var(--ink);background:var(--chip);border:1px solid var(--line);border-radius:7px;padding:5px 10px;cursor:pointer}
+button:hover{border-color:var(--acc)}button.run{background:#1faa59;color:#fff;border:0}button.stop{background:#e5484d;color:#fff;border:0}
+main{flex:1;display:flex;min-height:0}
+aside{width:150px;background:var(--panel);border-right:1px solid var(--line);overflow:auto;padding:8px;display:flex;flex-direction:column;gap:4px}
+aside h3{font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin:8px 0 2px;opacity:.6}
+aside button{text-align:left;width:100%}
+#ws{flex:1;min-width:0;background:var(--ws);background-image:radial-gradient(var(--grid) 1px,transparent 1px);background-size:20px 20px}
+svg{width:100%;height:100%;touch-action:none;user-select:none}
+#side{width:310px;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;padding:8px;gap:6px}
+textarea{flex:1;min-height:120px;font:12px ui-monospace,Menlo,Consolas,monospace;background:var(--ws);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:8px;resize:none}
+#ser{height:110px;overflow:auto;background:#0b0f14;color:#7df29a;font:12px ui-monospace,monospace;padding:6px;border-radius:7px;white-space:pre-wrap}
+.hint{opacity:.65;font-size:12px;line-height:1.4}
+.pin{fill:#c9a227;stroke:#6b5800;cursor:crosshair}.pin:hover{fill:#ff6b35}
+@media(max-width:820px){main{flex-direction:column}aside{width:auto;flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--line);max-height:120px}aside button{width:auto}aside h3{display:none}#side{width:auto;border-left:0;border-top:1px solid var(--line);height:300px}#ws{min-height:300px}}
+</style></head><body>
+<header><h1>🔌 ESP32 Simulator</h1>
+<button class="run" id="run">▶ Run code</button><button class="stop" id="stop">■ Stop</button>
+<button id="cw">Clear wires</button><button id="rst">Reset circuit</button></header>
+<main>
+<aside id="pal"></aside>
+<div id="ws"><svg id="svg" viewBox="0 0 900 460"></svg></div>
+<div id="side">
+<div class="hint">Click a pin, then another pin to wire. Drag parts, double-click to delete. Power is always on; Run starts your code.</div>
+<textarea id="code" spellcheck="false"></textarea>
+<div id="ser">Serial monitor</div>
+</div></main>
+<script>
+const $=s=>document.querySelector(s),svg=$('#svg');
+let comps=[],wires=[],seq=1,sel=null,from=null,mouse={x:0,y:0},drag=null,tok=0,running=false,cv0={},last={},prev={},cur=()=>0,oledUrl='',audio=null;
+const LC={red:'#ff3b3b',green:'#2ee66b',blue:'#3b8cff',yellow:'#ffd23b',white:'#f4f4ff'},LV={red:1.8,green:2,blue:2.7,yellow:1.9,white:2.8};
+const EL=['3V3','5V','GNDL','G34','G35','G32','G33','G25','G26','G27','G14','G12','G13'],ER=['GNDR','G23','G22','G21','G19','G18','G5','G17','G16','G4','G2','G15'];
+const TR={npn:['C','B','E'],pnp:['C','B','E'],dar:['C','B','E'],nmos:['G','D','S'],pmos:['G','D','S'],njf:['G','D','S'],pjf:['G','D','S'],igbt:['G','C','E']};
+const TN={npn:'NPN BJT',pnp:'PNP BJT',dar:'Darlington',nmos:'N-MOSFET',pmos:'P-MOSFET',njf:'N-JFET',pjf:'P-JFET',igbt:'IGBT'};
+const nm=n=>n.startsWith('G')&&n.length>1&&n[1]!='N'?n.slice(1):n.startsWith('GND')?'GND':n;
+function size(c){return {esp:[150,350],led:[40,60],res:[70,24],btn:[50,50],sw:[50,34],pot:[60,76],buz:[50,60],oled:[200,150]}[c.t]||[60,80]}
+function pins(c){const t=c.t;
+ if(t=='esp')return EL.map((n,i)=>[n,0,44+i*24]).concat(ER.map((n,i)=>[n,150,44+i*24]));
+ if(t=='led')return[['A',12,60],['K',28,60]];
+ if(t=='res')return[['A',0,12],['B',70,12]];
+ if(t=='btn')return[['A',0,25],['B',50,25]];
+ if(t=='sw')return[['A',0,17],['B',50,17]];
+ if(t=='pot')return[['A',10,76],['W',30,76],['B',50,76]];
+ if(t=='buz')return[['A',12,60],['B',38,60]];
+ if(t=='oled')return[['GND',30,150],['VCC',80,150],['SCL',130,150],['SDA',180,150]];
+ return TR[t].map((n,i)=>[n,10+i*20,80]);}
+const pp=id=>{const[ci,pn]=id.split('.'),c=comps.find(x=>x.id==ci);if(!c)return[0,0];const p=pins(c).find(q=>q[0]==pn);return p?[c.x+p[1],c.y+p[2]]:[0,0]};
+function add(t,o={}){const c={id:'c'+seq++,t,x:60+Math.random()*60|0,y:40+Math.random()*60|0,...o};if(t=='esp'){c.x=330;c.y=30}comps.push(c);return c}
+function draw(c){let s='',t=c.t,[w,h]=size(c),cap=`<text x="${w/2}" y="-6" text-anchor="middle" font-size="10" fill="currentColor" opacity=".6">`;
+ if(t=='esp'){s=`<rect width="150" height="350" rx="8" fill="#1b2430" stroke="#4a5a70"/><rect x="40" y="10" width="70" height="60" rx="3" fill="#8b929b"/><text x="75" y="44" fill="#222" font-size="11" text-anchor="middle" font-weight="700">ESP32</text><text x="75" y="58" fill="#333" font-size="8" text-anchor="middle">WROOM-32</text><rect x="55" y="290" width="40" height="22" rx="3" fill="#2c3a4d"/><text x="75" y="304" fill="#9fb3cc" font-size="8" text-anchor="middle">USB</text>`}
+ else if(t=='led'){const b=c.burnt?0:Math.min(1,(c.cur||0)/.012),col=LC[c.col];s=c.burnt?`<text x="20" y="28" font-size="22" text-anchor="middle">💥</text>`:`<circle cx="20" cy="22" r="${12+b*10}" fill="${col}" opacity="${b*.35}"/><path d="M8 40V22a12 12 0 0 1 24 0v18z" fill="${col}" opacity="${.3+.7*b}" stroke="#0007"/>`;s+=`<path d="M12 40V60M28 40V60" stroke="#9aa" />`}
+ else if(t=='res'){s=`<path d="M0 12H70" stroke="#9aa"/><rect x="14" y="2" width="42" height="20" rx="8" fill="#d8b878" stroke="#0004"/><text x="35" y="16" font-size="10" text-anchor="middle" fill="#222">${c.v>=1000?c.v/1000+'k':c.v}Ω</text>`}
+ else if(t=='btn'){s=`<rect x="8" y="8" width="34" height="34" rx="5" fill="#2d3748"/><circle data-act="btn" cx="25" cy="25" r="${c.on?9:12}" fill="${c.on?'#ff6b6b':'#e5484d'}" style="cursor:pointer"/><path d="M0 25H8M42 25H50" stroke="#9aa"/>`}
+ else if(t=='sw'){s=`<rect x="8" y="6" width="34" height="22" rx="4" fill="#2d3748"/><rect data-act="sw" x="${c.on?25:11}" y="9" width="14" height="16" rx="3" fill="${c.on?'#1faa59':'#aab'}" style="cursor:pointer"/><path d="M0 17H8M42 17H50" stroke="#9aa"/>`}
+ else if(t=='pot'){const a=-130+c.t*260;s=`<circle cx="30" cy="30" r="26" fill="#2d6fd6" stroke="#0005"/><g transform="rotate(${a} 30 30)" data-act="pot" style="cursor:ew-resize"><circle cx="30" cy="30" r="16" fill="#cfd8e6"/><rect x="28" y="12" width="4" height="12" fill="#222"/></g><path d="M10 76V56M30 76V56M50 76V56" stroke="#9aa"/>`}
+ else if(t=='buz'){s=`<circle cx="25" cy="25" r="22" fill="#222" stroke="#555"/><circle cx="25" cy="25" r="5" fill="#000"/>${c.on?'<circle cx="25" cy="25" r="28" fill="none" stroke="#ffb020" stroke-dasharray="4 4"/>':''}<text x="12" y="52" font-size="9" fill="currentColor">+</text><path d="M12 47V60M38 47V60" stroke="#9aa"/>`}
+ else if(t=='oled'){s=`<rect width="200" height="150" rx="6" fill="#16202c" stroke="#4a5a70"/><rect x="8" y="8" width="184" height="94" fill="#000" stroke="#333"/>${c.on?`<image href="${oledUrl}" x="8" y="8" width="184" height="94" style="image-rendering:pixelated"/>`:''}<text x="100" y="124" font-size="9" fill="#8fa" text-anchor="middle">SSD1306 128x64 I²C</text>`}
+ else{s=`<path d="M0 24A30 24 0 0 1 60 24V70H0z" fill="#1d232b" stroke="#556"/><text x="30" y="34" font-size="10" fill="#cfd8e6" text-anchor="middle">${TN[t]}</text>`}
+ let lab={led:c.col+' LED',res:'',btn:'Button',sw:'Switch',pot:'10k Pot',buz:'Buzzer',oled:'',esp:''}[t];
+ s=`<g data-c="${c.id}" style="cursor:move">${s}</g>`;
+ pins(c).forEach(([n,x,y])=>{const l=t=='esp'?`<text x="${x?x-9:9}" y="${y+3}" font-size="8" fill="#cbd5e1" text-anchor="${x?'end':'start'}">${nm(n)}</text>`:['led','res','btn','sw','buz'].includes(t)?'':`<text x="${x}" y="${y-(t=='oled'||t=='pot'?4:-12)}" font-size="8" fill="currentColor" text-anchor="middle" opacity=".8">${n}</text>`;
+  s+=l+`<circle class="pin" data-pin="${c.id}.${n}" cx="${x}" cy="${y}" r="5"/>`});
+ return `<g transform="translate(${c.x} ${c.y})">${cap}${lab||''}</text>${s}</g>`}
+function render(){const col=['#e5484d','#0a7cff','#1faa59','#f59f00','#9b5de5','#00a6a6'];
+ let o=wires.map((w,i)=>{const a=pp(w.a),b=pp(w.b),d=`M${a} C${a[0]+50},${a[1]} ${b[0]-50},${b[1]} ${b}`;return `<path d="${d}" fill="none" stroke="${col[i%6]}" stroke-width="3" stroke-linecap="round"/><path data-w="${w.id}" d="${d}" fill="none" stroke="transparent" stroke-width="12" style="cursor:pointer"/>`}).join('');
+ o=comps.map(draw).join('')+o;
+ if(from){const a=pp(from);o+=`<path d="M${a} L${mouse.x},${mouse.y}" stroke="#888" stroke-dasharray="5 4" fill="none"/>`}
+ svg.innerHTML=o}
+function sim(){const par={},f=x=>{if(par[x]===undefined)par[x]=x;return par[x]==x?x:(par[x]=f(par[x]))};
+ wires.forEach(w=>{par[f(w.a)]=f(w.b)});const idx={},names=[];const n=p=>{const r=f(p);if(idx[r]===undefined){idx[r]=names.length;names.push(r)}return idx[r]};
+ const els=[],G=(a,b,g)=>els.push((v,ad)=>{ad(a,g,v[b]);ad(b,g,v[a])}),D=(a,k,vf,g)=>els.push((v,ad)=>{if(v[a]-v[k]>vf){ad(a,g,v[k]+vf);ad(k,g,v[a]-vf)}}),S=(a,V,g)=>els.push((v,ad)=>ad(a,g,V)),C=(a,b,fn,g)=>els.push((v,ad)=>{if(fn(v)){ad(a,g,v[b]);ad(b,g,v[a])}});
+ const info=[];
+ comps.forEach(c=>{const q=k=>n(c.id+'.'+k),t=c.t;
+  if(t=='esp'){S(q('3V3'),3.3,1e3);S(q('5V'),5,1e3);S(q('GNDL'),0,1e3);S(q('GNDR'),0,1e3);
+   EL.concat(ER).filter(p=>p[0]=='G'&&p[1]!='N').forEach(p=>{const m=P[+p.slice(1)];if(!m)return;if(m.m=='o')S(q(p),m.v?3.3:0,1/40);else if(m.m=='p')S(q(p),3.3,1/45000)})}
+  else if(t=='res')G(q('A'),q('B'),1/c.v);
+  else if(t=='btn')C(q('A'),q('B'),()=>c.on,10);else if(t=='sw')C(q('A'),q('B'),()=>c.on,10);
+  else if(t=='pot'){G(q('A'),q('W'),1/(10000*(1-c.t)+1));G(q('W'),q('B'),1/(10000*c.t+1))}
+  else if(t=='led'){if(!c.burnt)D(q('A'),q('K'),LV[c.col],1/20)}
+  else if(t=='buz')G(q('A'),q('B'),1/100);
+  else if(t=='npn'||t=='dar'){const b=q('B'),cc=q('C'),e=q('E'),vf=t=='dar'?1.3:.65;D(b,e,vf,1/20);C(cc,e,v=>v[b]-v[e]>vf,1/3)}
+  else if(t=='pnp'){const b=q('B'),cc=q('C'),e=q('E');D(e,b,.65,1/20);C(cc,e,v=>v[e]-v[b]>.65,1/3)}
+  else if(t=='nmos'){const g=q('G'),d=q('D'),s=q('S');C(d,s,v=>v[g]-v[s]>2,1)}
+  else if(t=='pmos'){const g=q('G'),d=q('D'),s=q('S');C(d,s,v=>v[s]-v[g]>2,1)}
+  else if(t=='njf'){const g=q('G'),d=q('D'),s=q('S');C(d,s,v=>v[g]-v[s]>-2,1/20)}
+  else if(t=='pjf'){const g=q('G'),d=q('D'),s=q('S');C(d,s,v=>v[g]-v[s]<2,1/20)}
+  else if(t=='igbt'){const g=q('G'),d=q('C'),s=q('E');C(d,s,v=>v[g]-v[s]>2.5,1/3)}
+  else if(t=='oled'){q('VCC');q('GND');q('SDA');q('SCL')}});
+ const N=names.length,v=new Float64Array(N);names.forEach((r,i)=>v[i]=prev[r]||0);
+ const sg=new Float64Array(N),sv=new Float64Array(N),ad=(i,g,V)=>{sg[i]+=g;sv[i]+=g*V};
+ for(let it=0;it<90;it++){sg.fill(1e-9);sv.fill(0);els.forEach(e=>e(v,ad));for(let i=0;i<N;i++)v[i]=sv[i]/sg[i]}
+ names.forEach((r,i)=>prev[r]=v[i]);
+ cur=id=>{const r=f(id);return idx[r]===undefined?0:v[idx[r]]};
+ let buz=false;
+ comps.forEach(c=>{const V=k=>cur(c.id+'.'+k);
+  if(c.t=='led'){c.cur=c.burnt?0:Math.max(0,(V('A')-V('K')-LV[c.col])/20);if(c.cur>.06)c.burnt=true}
+  if(c.t=='buz'){c.on=Math.abs(V('A')-V('B'))>1.5;buz=buz||c.on}
+  if(c.t=='oled')c.on=V('VCC')>2.5&&V('GND')<.5&&f(c.id+'.SDA')==f('c1.G21')&&f(c.id+'.SCL')==f('c1.G22')});
+ if(audio)audio.g.gain.value=buz&&running?.04:0}
+/* firmware */
+let P={};const oc=document.createElement('canvas');oc.width=128;oc.height=64;const cx=oc.getContext('2d');cx.fillStyle='#000';cx.fillRect(0,0,128,64);
+const oled={clear(){cx.fillStyle='#000';cx.fillRect(0,0,128,64)},text(s,x=0,y=0,z=1){cx.font=`${8*z}px monospace`;cx.fillStyle='#7df';cx.textBaseline='top';cx.fillText(String(s),x,y)},rect(x,y,w,h,fill){cx.fillStyle=cx.strokeStyle='#7df';fill?cx.fillRect(x,y,w,h):cx.strokeRect(x+.5,y+.5,w,h)},line(a,b,c,d){cx.strokeStyle='#7df';cx.beginPath();cx.moveTo(a,b);cx.lineTo(c,d);cx.stroke()},pixel(x,y){cx.fillStyle='#7df';cx.fillRect(x,y,1,1)},show(){oledUrl=oc.toDataURL()}};
+const ser=$('#ser');const Serial={println(x){ser.textContent+=(ser.textContent=='Serial monitor'?'':'\n')+x;ser.scrollTop=1e9},print(x){ser.textContent+=x}};
+const t0=performance.now();
+function volt(p){return cur('c1.G'+p)}
+function api(my){const chk=()=>{if(tok!=my)throw'stop'};return{pinMode:(p,m)=>{P[p]={m,v:0}},digitalWrite:(p,v)=>{if(!P[p])P[p]={m:'o'};P[p].v=v?1:0},digitalRead:p=>volt(p)>1.65?1:0,analogRead:p=>Math.max(0,Math.min(4095,Math.round(volt(p)/3.3*4095))),millis:()=>performance.now()-t0|0,delay:ms=>{chk();return new Promise(r=>setTimeout(()=>{chk();r()},ms))},map:(x,a,b,c,d)=>(x-a)*(d-c)/(b-a)+c,Serial,oled,HIGH:1,LOW:0,OUTPUT:'o',INPUT:'i',INPUT_PULLUP:'p'}}
+async function runCode(){tok++;const my=tok;P={};running=true;
+ if(!audio){try{const A=new AudioContext(),o=A.createOscillator(),g=A.createGain();o.frequency.value=2000;o.type='square';g.gain.value=0;o.connect(g);g.connect(A.destination);o.start();audio={g}}catch(e){}}
+ const a=api(my),src=$('#code').value.replace(/(async\s+)?function\s+(setup|loop)\b/g,'async function $2');
+ try{const AF=Object.getPrototypeOf(async function(){}).constructor;
+  await new AF(...Object.keys(a),src+'\nif(typeof setup=="function")await setup();while(true){if(typeof loop=="function")await loop();await delay(1)}')(...Object.values(a))}
+ catch(e){if(e!=='stop')Serial.println('Error: '+(e.message||e))}}
+function stopCode(){tok++;running=false;P={};comps.forEach(c=>c.burnt=false)}
+/* ui */
+const PAL=[['Board',[['ESP32','esp']]],['Modules',[['🔴 LED red','led',{col:'red'}],['🟢 LED green','led',{col:'green'}],['🔵 LED blue','led',{col:'blue'}],['🟡 LED yellow','led',{col:'yellow'}],['⚪ LED white','led',{col:'white'}],['Resistor 220Ω','res',{v:220}],['Resistor 1kΩ','res',{v:1000}],['Resistor 10kΩ','res',{v:10000}],['Push button','btn',{on:false}],['Slide switch','sw',{on:false}],['Potentiometer','pot',{t:.5}],['Buzzer','buz']]],['Transistors',Object.keys(TN).map(k=>[TN[k],k])],['Display',[['OLED 128x64','oled']]]];
+$('#pal').innerHTML=PAL.map(([h,l],i)=>`<h3>${h}</h3>`+l.map((x,j)=>`<button data-p="${i},${j}">${x[0]}</button>`).join('')).join('');
+$('#pal').onclick=e=>{const b=e.target.closest('[data-p]');if(!b)return;const[i,j]=b.dataset.p.split(',');const x=PAL[i][1][j];add(x[1],{...(x[2]||{})})};
+const pt=e=>{const r=svg.getScreenCTM().inverse(),p=new DOMPoint(e.clientX,e.clientY).matrixTransform(r);return{x:p.x,y:p.y}};
+const dbl=id=>{const n=performance.now(),r=last.id==id&&n-last.t<400;last={id,t:n};return r};
+const kill=id=>{comps=comps.filter(c=>c.id!=id);wires=wires.filter(w=>w.a.split('.')[0]!=id&&w.b.split('.')[0]!=id)};
+svg.addEventListener('pointerdown',e=>{const p=mouse=pt(e),T=e.target;
+ const pn=T.closest('[data-pin]');if(pn){const id=pn.dataset.pin;if(!from)from=id;else{if(from!=id)wires.push({id:seq++,a:from,b:id});from=null}return}
+ const w=T.closest('[data-w]');if(w){if(dbl('w'+w.dataset.w))wires=wires.filter(x=>x.id!=w.dataset.w);return}
+ const ce=T.closest('[data-c]');if(!ce){from=null;sel=null;return}
+ const c=comps.find(x=>x.id==ce.dataset.c),ac=T.closest('[data-act]')?.dataset.act;sel=c.id;
+ if(ac=='btn'){c.on=true;return}if(ac=='sw'){c.on=!c.on;return}if(ac=='pot'){drag={c,adj:1};return}
+ if(dbl(c.id)){kill(c.id);return}drag={c,dx:p.x-c.x,dy:p.y-c.y}});
+addEventListener('pointermove',e=>{mouse=pt(e);if(!drag)return;const c=drag.c;if(drag.adj)c.t=Math.max(0,Math.min(1,(mouse.x-c.x-10)/40));else{c.x=mouse.x-drag.dx;c.y=mouse.y-drag.dy}});
+addEventListener('pointerup',()=>{drag=null;comps.forEach(c=>{if(c.t=='btn')c.on=false})});
+addEventListener('keydown',e=>{if((e.key=='Delete'||e.key=='Backspace')&&sel&&document.activeElement.tagName!='TEXTAREA'){kill(sel);sel=null}if(e.key=='Escape')from=null});
+$('#run').onclick=runCode;$('#stop').onclick=stopCode;$('#cw').onclick=()=>wires=[];
+function init(){stopCode();comps=[];wires=[];seq=1;ser.textContent='Serial monitor';
+ add('esp',{id:'c1'});const r=add('res',{v:220,x:540,y:272}),l=add('led',{col:'red',x:650,y:222}),o=add('oled',{x:520,y:20});
+ [['c1.G2',r.id+'.A'],[r.id+'.B',l.id+'.A'],[l.id+'.K','c1.GNDR'],[o.id+'.VCC','c1.3V3'],[o.id+'.GND','c1.GNDR'],[o.id+'.SDA','c1.G21'],[o.id+'.SCL','c1.G22']].forEach(([a,b])=>wires.push({id:seq++,a,b}))}
+$('#rst').onclick=init;
+$('#code').value=`// Arduino-style code in JavaScript. Use await delay(ms).
+// API: pinMode, digitalWrite, digitalRead, analogRead (ADC pins 32-35, 25-27, 12-14),
+// delay, millis, Serial.println, oled.clear/text/rect/line/pixel/show
+let n=0;
+function setup(){
+  pinMode(2, OUTPUT);
+  Serial.println("ESP32 ready");
+}
+function loop(){
+  digitalWrite(2, HIGH);
+  oled.clear(); oled.text("LED ON", 0, 0, 2); oled.text("count "+(n++), 0, 30, 1); oled.show();
+  await delay(500);
+  digitalWrite(2, LOW);
+  oled.clear(); oled.text("LED OFF", 0, 0, 2); oled.text("count "+n, 0, 30, 1); oled.show();
+  await delay(500);
+}`;
+init();oled.text('ESP32 sim',0,20,2);oled.show();
+(function frame(){sim();render();requestAnimationFrame(frame)})();
+</script></body></html>
